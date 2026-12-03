@@ -1,0 +1,11 @@
+# HoloLens 2 scene integration
+
+Use the existing Unity/OpenXR setup if available. The discovered `hand_robot/hololens` contains a MonoBehaviour and Windows build notes. For a fresh project, those notes specify Unity 2021.3 LTS as the starting point, UWP **HoloLens / ARM64 / D3D Project**, IL2CPP, .NET Standard 2.1, and Visual Studio 2022 with UWP ARM64 build support. Enable **InternetClient**. For same-network use also enable **PrivateNetworkClientServer**. Preserve the OpenXR packages, Microsoft HoloLens feature group, hand tracking, and Microsoft Hand Interaction profile from the existing setup. The source uses `ClientWebSocket` and Unity JPEG decoding and needs validation under the actual UWP player.
+
+1. Copy this repository's `HandIntentSource.cs` to the Unity project and attach it to an active GameObject. If the original component already exists in that project, replace its script in an integration copy and keep the existing Unity metadata. Enter the trusted `wss://` origin and select a tracked hand.
+2. Create a world-space canvas with the project's XR-compatible pointer input module. Assign a `RawImage` and two legacy Unity UI `Text` widgets for camera, status, and joint state.
+3. Bind the password field's **On Value Changed** to `SetKey(string)`. Wire **Connect**, **Enable**, **Recenter**, and **Stop** button clicks to `Connect`, `EnableMotion`, `Recenter`, and `StopMotion`.
+4. Wire the **Move** button's pointer down to `PressClutch`, and pointer up and pointer exit to `ReleaseClutch`. Confirm that your XR input module fires these events when contact ends or tracking is lost before trying hardware. Prefer a controller, second hand, or gaze/dwell-compatible hold input independent of the tracked hand's gripper pinch.
+5. Build the UWP project and deploy the ARM64 solution from Visual Studio to HoloLens 2. Connect to simulation first. Verify camera and measured joint state, then local enable, headset enable, hold-to-move, recenter, tracking loss, Stop, and reconnect. On reconnect, repeat both enables.
+
+Keep the Unity world frame fixed while the clutch is held. Face the desired robot-forward direction along the Unity scene's +Z axis. Recenter before moving the scene origin or reestablishing the tracking reference.

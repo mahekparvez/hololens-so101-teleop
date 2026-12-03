@@ -1,0 +1,5 @@
+{$TELEOP_DOMAIN} {
+    @teleop path /motion /video
+    reverse_proxy @teleop 127.0.0.1:8765
+    respond 404
+}

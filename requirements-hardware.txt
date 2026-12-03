@@ -1,0 +1,2 @@
+-r requirements.txt
+lerobot[feetech] @ git+https://github.com/mahekparvez/lerobot.git@583b633c6f55b70f3ea9eeed636f0e47dc8f9ad1
