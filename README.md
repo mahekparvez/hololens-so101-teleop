@@ -1,29 +1,73 @@
 # HoloLens SO-101 teleoperation
 
-OpenXR wrist pose and pinch → authenticated WebSockets → robot-local clutch mapping, IK and limits → simulated or calibrated SO-101. A second WebSocket returns the robot camera and measured joints to the headset. Simulation and hardware use the same protocol, controller and IK.
+Use HoloLens 2 hand tracking to control a simulated or calibrated SO-101 arm. Hold the clutch and move your wrist to move the robot. Pinch to close the gripper. The headset displays the robot camera, measured joint positions, and connection status.
 
-Your original `~/Desktop/hand_robot` stays in place. This repository adapts its `HandIntentSource.cs` tracker calls and pinch measurement. The discoverable source specifies Unity 2021.3 as a starting point for a UWP ARM64 IL2CPP build. See [headset setup](hololens/README.md).
+**Start on a Mac with the simulator.** The robot server and synthetic headset demo run on macOS. Building and deploying the HoloLens app requires Windows with Unity UWP build support and Visual Studio ARM64 tools. The HoloLens build and physical arm are still awaiting device verification. See [what was tested](TESTED.md).
 
-## 1. Simulation
+## How it works
 
-From the repository root, with Python 3.12:
+```mermaid
+flowchart LR
+    subgraph headset["HoloLens 2"]
+        hand["OpenXR wrist pose, pinch, and clutch"]
+        display["Camera, measured joints, and status"]
+    end
+    subgraph host["Robot computer"]
+        sockets["Authenticated WebSocket endpoints"]
+        adapter["Coordinate conversion and input freshness"]
+        controller["Clutch-relative mapping, IK, and motion limits"]
+        backend["MuJoCo simulator or LeRobot SO-101"]
+        feedback["Camera and measured joint state"]
+    end
+    hand -->|"Pose samples · /motion"| sockets
+    sockets --> adapter --> controller -->|"Joint targets"| backend
+    backend --> feedback --> sockets
+    sockets -->|"JPEG + JSON · /video"| display
+```
+
+1. Connect the headset, type `enable` at the robot console, and tap **Enable** on the headset with the clutch released.
+2. Hold **Move** to capture your current wrist pose and the robot tool pose. From that point the robot follows relative hand movement. **Recenter** clears the reference so you can release and engage again from a comfortable pose.
+3. The robot computer converts Unity coordinates, checks sample freshness, solves inverse kinematics using the SO-101 model, and limits joint positions, speed, and tool workspace before sending commands.
+4. Release **Move** to hold position. Tracking loss, stale input, disconnect, or a local stop also clears motion authority. Reconnecting requires both enables again.
+
+### Technology stack
+
+| Layer | Technology |
+| --- | --- |
+| Headset | C# and Unity with Microsoft Mixed Reality OpenXR hand tracking. The checked-in component adapts the tracker from `hand_robot`. Unity 2021.3 LTS is the starting point for the HoloLens UWP ARM64 IL2CPP build. |
+| Network | Python 3.12 and `aiohttp` serve two authenticated WebSockets. Unity uses `ClientWebSocket`. The motion socket accepts one fresh pose per challenge. The feedback socket returns measured state as JSON and camera frames as JPEG. |
+| Control | NumPy and the pinned `vr-teleop-kit` clutch mapper and IK solver use TheRobotStudio's SO-101 URDF. OpenCV handles camera capture and JPEG encoding. |
+| Robot backends | MuJoCo provides the kinematic simulation. A pinned LeRobot build provides the Feetech driver for the calibrated physical follower. |
+| Deployment | Caddy terminates TLS. For different networks, an outbound reverse SSH connection links the robot computer to a VPS. See the [LiveKit compatibility review](PROTOCOL.md#upstream-review-and-attribution) for the transport decision. |
+
+## Install on the robot computer
+
+Use Git, Python 3.12, and OpenSSL. These commands install the simulator and fetch its pinned robot model. If you already have the repository locally, start at the `cd` command.
 
 ```sh
+git clone https://github.com/mahekparvez/hololens-so101-teleop.git
+cd hololens-so101-teleop
 python3.12 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
 ./deploy/fetch-model.sh
 cp -n .env.example .env
+openssl rand -hex 32
 ```
 
-Generate a key with `openssl rand -hex 32` and place it in `.env` as `TELEOP_KEY`. Start the server:
+Copy the generated value into `TELEOP_KEY` in `.env` and keep it private. The headset and demo use the same key. Hardware-only settings are documented below.
+
+## 1. Run the local simulation
+
+Start the server from the repository root:
 
 ```sh
+. .venv/bin/activate
 set -a; . ./.env; set +a
 python -m teleop.server
 ```
 
-In a second terminal from the repository root:
+In a second terminal, from the same directory:
 
 ```sh
 . .venv/bin/activate
@@ -31,11 +75,17 @@ set -a; . ./.env; set +a
 python -m teleop.demo
 ```
 
-When the demo connects, type `enable` in the server terminal. The demo performs a small synthetic move, checks measured joints and JPEG delivery, and verifies disarm on tracking loss. Run `python -m unittest discover -s tests -v` for the automated suite.
+When the demo says it's waiting, type `enable` in the **server terminal**. The synthetic headset sends a small movement, checks measured joint motion and JPEG delivery, then verifies disarm on tracking loss. Run `python -m unittest discover -s tests -v` for the automated suite.
+
+The temporary Mac webcam demo is outside this repository. Its index-guided fixed jaw, thumb-driven moving jaw, wrist-roll and elbow-to-wrist-flex mapping are specific to that demo. The checked-in HoloLens client sends wrist position, wrist orientation, and thumb–index pinch.
+
+## Install the HoloLens client
+
+On Windows, use the existing Unity/OpenXR project if you have one. Add the [headset component](hololens/HandIntentSource.cs), wire its clutch and display controls, then build and deploy the UWP ARM64 app from Visual Studio. Follow the [scene setup and deployment guide](hololens/README.md) for the Unity capabilities, OpenXR profile, and UI bindings. Once deployed, the headset can connect to the simulation or robot server on your Mac.
 
 ## 2. Same network
 
-Keep the simulation server running first. On the robot computer, use Caddy as the TLS endpoint. Replace the example address with the robot computer's LAN address. The headset must trust the certificate chain for this address. For this local CA setup, install Caddy's root CA into the headset's trusted root store before connecting.
+Keep the simulation server running. Install Caddy on the robot computer and use it as the TLS endpoint. Replace the example address with the robot computer's LAN address. The headset must trust the certificate chain for this address. For this local CA setup, install Caddy's root CA into the headset's trusted root store before connecting.
 
 ```sh
 export TELEOP_DOMAIN=https://192.168.1.50
