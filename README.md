@@ -2,7 +2,18 @@
 
 Use HoloLens 2 hand tracking to control a simulated or calibrated SO-101 arm. Hold the clutch and move your wrist to move the robot. Pinch to close the gripper. The headset displays the robot camera, measured joint positions, and connection status.
 
-**Start on a Mac with the simulator.** The robot server and synthetic headset demo run on macOS. Building and deploying the HoloLens app requires Windows with Unity UWP build support and Visual Studio ARM64 tools. The HoloLens build and physical arm are still awaiting device verification. See [what was tested](TESTED.md).
+**Start with the simulator on the laptop that will sit beside the arm.** The HoloLens app connects to the same robot API from any network that can reach its WSS endpoint. The native headset build and physical arm are awaiting device verification. See [what was tested](TESTED.md).
+
+## What runs where
+
+| Device | Responsibility |
+| --- | --- |
+| HoloLens 2 | Tracks the operator's wrist and fingers through OpenXR, sends hand poses and clutch commands, and displays the robot camera and measured joints. |
+| One laptop next to the SO-101 | Runs input validation, inverse kinematics, motion limits and the watchdog. It reads joint positions and a camera aimed at the workspace. In hardware mode the laptop owns the USB servo connection. In simulation mode it runs the virtual arm. |
+| SO-101 | Receives joint targets from the laptop over USB and moves using its servo controllers. |
+| Optional HTTPS relay | Gives the headset a trusted, reachable address and forwards traffic. Robot control runs on the robot-side laptop. A local Caddy endpoint can serve a same-network setup without a public relay. |
+
+One robot-side laptop and the headset are enough for the runtime. The supported native Unity packaging workflow uses a Windows build environment separately. The [Holoweld WebXR prototype](https://github.com/mahekparvez/holoweld/tree/main/stage-2-mixed-reality) serves assets from a laptop and runs its own simulation and hand tracking in HoloLens Edge. Use it to check headset input before the native build. Its browser simulation is separate from this repository's robot controller.
 
 ## How it works
 
@@ -40,9 +51,19 @@ flowchart LR
 | Robot backends | MuJoCo provides the kinematic simulation. A pinned LeRobot build provides the Feetech driver for the calibrated physical follower. |
 | Deployment | Caddy terminates TLS. For different networks, an outbound reverse SSH connection links the robot computer to a VPS. See the [LiveKit compatibility review](PROTOCOL.md#upstream-review-and-attribution) for the transport decision. |
 
+## Choose the robot-side operating system
+
+The headset uses the same WSS protocol and build regardless of the robot host. Host differences live in the installation, USB port, camera device, and site configuration.
+
+| Robot host | What to run |
+| --- | --- |
+| macOS | Follow the shell commands below. The simulator and public WSS round trip were tested on Apple silicon. Hardware mode uses a local `/dev/cu.*` serial port and an OpenCV camera index. Physical commissioning is pending. |
+| Linux | Follow the same shell commands with Python 3.12. Use the robot's stable `/dev/serial/by-id/…` path when available, or its `/dev/ttyACM*` / `/dev/ttyUSB*` device. Give the station account access to serial and camera devices. Hardware mode uses POSIX serial locking. Linux has yet to be verified in this project. |
+| Windows | Use the Windows laptop for the native Unity build. To run the current robot host on a Windows laptop, use a Linux environment with servo and camera USB passthrough, or use a separate macOS or Linux laptop as the robot host. The current hardware backend requires `fcntl` and `termios`. A native Windows COM-port backend and Linux guest USB passthrough have yet to be verified here. |
+
 ## Install on the robot computer
 
-Use Git, Python 3.12, and OpenSSL. These commands install the simulator and fetch its pinned robot model. If you already have the repository locally, start at the `cd` command.
+Use Git, Python 3.12, OpenSSL, and a POSIX shell on the chosen robot host. The repository and its pinned hardware dependency are private, so the installer needs access to both repositories. These commands install the simulator and fetch its pinned robot model. If you already have the repository locally, start at the `cd` command.
 
 ```sh
 git clone https://github.com/mahekparvez/hololens-so101-teleop.git
@@ -81,7 +102,7 @@ The temporary Mac webcam demo is outside this repository. Its index-guided fixed
 
 ## Install the HoloLens client
 
-On Windows, use the existing Unity/OpenXR project if you have one. Add the [headset component](hololens/HandIntentSource.cs), wire its clutch and display controls, then build and deploy the UWP ARM64 app from Visual Studio. Follow the [scene setup and deployment guide](hololens/README.md) for the Unity capabilities, OpenXR profile, and UI bindings. Once deployed, the headset can connect to the simulation or robot server on your Mac.
+On Windows, use the existing Unity/OpenXR project if you have one. Add the [headset component](hololens/HandIntentSource.cs), wire its clutch and display controls, then build and deploy the UWP ARM64 app from Visual Studio. Follow the [scene setup and deployment guide](hololens/README.md) for the Unity capabilities, OpenXR profile, and UI bindings. For [Holoweld](https://github.com/mahekparvez/holoweld), use its pinned Unity 2022.3.62f1 project under `stage-2-mixed-reality/Unity`. Add the teleop component and scene bindings before using Holoweld's `Build-HoloLens.ps1`. Once deployed, point the headset at the simulator on the chosen robot host first.
 
 ## 2. Same network
 
@@ -115,9 +136,34 @@ ssh -NT -o ExitOnForwardFailure=yes -o ServerAliveInterval=10 -o ServerAliveCoun
 
 On a separate network, connect the headset to `wss://robot.example.org` or run the demo with `python -m teleop.demo --origin wss://robot.example.org` and the same key. Both devices make outbound connections. This WSS relay architecture uses TLS, bearer authentication, and reverse SSH. STUN/TURN and WebRTC signaling apply to ICE-based transports and are absent from this fallback. Caddy terminates TLS, so the VPS operator can see the traffic.
 
-## Hardware configuration and stop behavior
+## Set up a new customer site
 
-The hardware backend targets the existing `mahek_follower` calibration using your pinned LeRobot snapshot. Set the robot port, calibration ID and camera in `.env`. On the robot station, set `SO101_EXISTING_LOCK="$HOME/Desktop/hand_robot/.follower.lock"` if the original app is present. Stop any other servo clients before running this station. Verify all five joint directions and URDF-zero encoder ticks, the calibrated jaw endpoints, supported startup pose, workspace box and velocity register behavior on the actual station before setting `SO101_COMMISSIONED=yes`. The workspace box constrains the tool point and does not model link or scene collisions.
+The installer and site owner should identify the robot host, SO-101 follower, camera, robot base location, tool, work area, and network endpoint. Configure each installation in its own local `.env`. The checked-in example contains a previous station's device names as examples.
+
+1. **Bring up the network and camera.** Connect the camera to the robot laptop and aim it so the operator can see the tool and work area. Choose the LAN or different-network route above. Set a fresh `TELEOP_KEY` for the site, then test that the headset can see simulation video and joint state before switching to hardware.
+2. **Calibrate this follower.** Use LeRobot's calibration procedure with the station's installed driver. Set `SO101_CALIBRATION_ID` to the calibration saved for this physical arm. If migrating an already calibrated arm, copy its matching calibration to the LeRobot calibration directory for the station account. The backend checks the file against the servo calibration before motion.
+3. **Measure the station in the robot base frame.** Define a conservative tool-point box in meters, with X forward, Y left and Z up. Consider the actual table, fixtures, attached tool, and surrounding equipment. Measure the five URDF-zero encoder values and verify each joint direction. Commission the permitted servo speed and jaw endpoints on that arm.
+4. **If the customer provides a CAD model, simulation, or Unity scene**, identify the robot base origin and orientation, length units, tool tip, and fixture locations. Use those measurements to configure the workspace box. A customer Unity scene can host the teleop UI and headset component. Site CAD and obstacle meshes are not currently imported into the robot controller, and the tool-point box does not check collisions with fixtures or other arm links. A different tool geometry, full collision model, or different robot needs an explicit model or controller integration before use.
+5. **Rehearse before enabling.** Keep `SO101_COMMISSIONED=no` while configuring. Verify the headset against simulation and check stop, tracking loss, and reconnect. Before powered motion, confirm the configured serial device, saved joint readings and torque-off startup, and arrange mechanical support and a reachable physical stop. Close any other servo client.
+
+### Per-site settings
+
+Copy [`.env.example`](.env.example) to `.env` and replace the station-specific values. Keep keys and calibration data local to the site.
+
+| Setting | What the site owner supplies |
+| --- | --- |
+| `TELEOP_KEY`, `TELEOP_HAND` | Site-specific key shared with the headset and selected tracking hand. |
+| `SO101_PORT`, `SO101_CAMERA` | USB device path for the follower and OpenCV camera index or capture source on this laptop. |
+| `SO101_CALIBRATION_ID` | Saved LeRobot calibration ID for this follower. |
+| `SO101_ZERO_TICKS`, `SO101_JOINT_SIGNS` | Five comma-separated encoder zero values and five `+1` or `-1` directions, in shoulder pan, shoulder lift, elbow flex, wrist flex, wrist roll order. |
+| `SO101_WORKSPACE` | Quoted JSON, `'[[xmin,ymin,zmin],[xmax,ymax,zmax]]'` in meters in the robot base frame. Substitute measured numbers for the six labels. |
+| `SO101_SERVO_SPEED`, `SO101_COMMISSIONED` | Verified servo velocity-register value and the local commissioning gate. Set the gate to `yes` only after the checks above are complete. |
+| `SO101_MODEL_DIR` | Path to the pinned SO-101 model checkout created by `deploy/fetch-model.sh`. The server checks its revision. |
+| `SO101_EXISTING_LOCK` | Existing station lock path if coordinating with the original `hand_robot` application. Leave it blank if the original app is absent. |
+
+Moving the robot, changing the tool, moving fixtures, or switching the camera can invalidate the site setup. Review the workspace and camera view and repeat the relevant checks before enabling at the new site.
+
+### Start the commissioned follower
 
 ```sh
 . .venv/bin/activate
